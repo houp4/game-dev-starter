@@ -10,7 +10,7 @@ export function createGame(parent: string): Phaser.Game {
     backgroundColor: '#0f172a',
     scene: [GameScene],
     scale: {
-      mode: Phaser.Scale.FIT,
+      mode: Phaser.Scale.RESIZE,
       autoCenter: Phaser.Scale.CENTER_BOTH,
     },
   };
