@@ -1,14 +1,9 @@
 import Phaser from 'phaser';
 import { track } from '../analytics';
+import { GAME_SETTINGS } from './settings';
 
-const PLAYER_SPEED = 300;
-const PLAYER_SIZE = 42;
-const OBSTACLE_SIZE = 38;
-const FIRST_SPAWN_DELAY_MS = 850;
-const MIN_SPAWN_DELAY_MS = 360;
-const SPAWN_ACCELERATION_MS = 8;
-const FIRST_OBSTACLE_SPEED = 190;
-const MAX_OBSTACLE_SPEED = 430;
+type GameState = 'ready' | 'playing' | 'paused' | 'gameOver';
+type GamePhase = 1 | 2;
 
 /** Уклоняйся от падающих блоков и продержись как можно дольше. */
 export class GameScene extends Phaser.Scene {
@@ -18,13 +13,19 @@ export class GameScene extends Phaser.Scene {
   private wasd!: Record<'up' | 'down' | 'left' | 'right', Phaser.Input.Keyboard.Key>;
   private restartKey!: Phaser.Input.Keyboard.Key;
   private spaceKey!: Phaser.Input.Keyboard.Key;
+  private pauseKey!: Phaser.Input.Keyboard.Key;
+  private escapeKey!: Phaser.Input.Keyboard.Key;
   private scoreText!: Phaser.GameObjects.Text;
   private startText!: Phaser.GameObjects.Text;
+  private phaseText!: Phaser.GameObjects.Text;
+  private phaseBanner!: Phaser.GameObjects.Text;
+  private pauseOverlay!: Phaser.GameObjects.Container;
   private elapsedMs = 0;
   private spawnTimerMs = 0;
   private score = 0;
-  private started = false;
-  private gameOver = false;
+  private gameState: GameState = 'ready';
+  private phase: GamePhase = 1;
+  private phaseBannerRemainingMs = 0;
   private runId = '';
 
   constructor() {
@@ -36,8 +37,9 @@ export class GameScene extends Phaser.Scene {
     this.elapsedMs = 0;
     this.spawnTimerMs = 0;
     this.score = 0;
-    this.started = false;
-    this.gameOver = false;
+    this.gameState = 'ready';
+    this.phase = 1;
+    this.phaseBannerRemainingMs = 0;
 
     const { width, height } = this.scale;
     const compact = width < 600;
@@ -61,14 +63,14 @@ export class GameScene extends Phaser.Scene {
       .setOrigin(0.5, 0);
 
     this.add
-      .text(width / 2, compact ? 106 : 88, 'Стрелки или WASD — движение', {
+      .text(width / 2, compact ? 106 : 88, 'Стрелки или WASD — движение · P / Esc — пауза', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: compact ? '13px' : '15px',
         color: '#94a3b8',
       })
       .setOrigin(0.5, 0);
 
-    this.player = this.add.rectangle(width / 2, height / 2, PLAYER_SIZE, PLAYER_SIZE, 0x38bdf8);
+    this.player = this.add.rectangle(width / 2, height / 2, GAME_SETTINGS.playerSize, GAME_SETTINGS.playerSize, 0x38bdf8);
 
     this.scoreText = this.add.text(24, height - 48, 'Счёт: 0 сек.', {
       fontFamily: 'system-ui, sans-serif',
@@ -76,6 +78,32 @@ export class GameScene extends Phaser.Scene {
       color: '#ffffff',
       fontStyle: 'bold',
     });
+    this.phaseText = this.add.text(width - 24, 24, 'ФАЗА 1', {
+      fontFamily: 'system-ui, sans-serif',
+      fontSize: compact ? '16px' : '20px',
+      color: '#7dd3fc',
+      fontStyle: 'bold',
+    }).setOrigin(1, 0);
+    this.phaseBanner = this.add.text(width / 2, height / 2 - 112, 'ФАЗА 2', {
+      fontFamily: 'system-ui, sans-serif',
+      fontSize: compact ? '28px' : '38px',
+      color: '#facc15',
+      fontStyle: 'bold',
+      backgroundColor: '#0f172a',
+      padding: { x: 20, y: 12 },
+    }).setOrigin(0.5).setVisible(false);
+
+    const pauseShade = this.add.rectangle(width / 2, height / 2, width, height, 0x020617, 0.78);
+    const pauseLabel = this.add.text(width / 2, height / 2, 'ПАУЗА\nНажми P или Esc, чтобы продолжить', {
+      fontFamily: 'system-ui, sans-serif',
+      fontSize: compact ? '22px' : '30px',
+      color: '#ffffff',
+      align: 'center',
+      lineSpacing: 12,
+      backgroundColor: '#0f172a',
+      padding: { x: 22, y: 18 },
+    }).setOrigin(0.5);
+    this.pauseOverlay = this.add.container(0, 0, [pauseShade, pauseLabel]).setVisible(false);
 
     if (!this.input.keyboard) {
       throw new Error('Keyboard input is unavailable.');
@@ -90,6 +118,8 @@ export class GameScene extends Phaser.Scene {
     }) as Record<'up' | 'down' | 'left' | 'right', Phaser.Input.Keyboard.Key>;
     this.restartKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.R);
     this.spaceKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
+    this.pauseKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.P);
+    this.escapeKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ESC);
 
     this.startText = this.add
       .text(width / 2, height / 2, 'Нажми клавишу движения, чтобы начать', {
@@ -106,15 +136,25 @@ export class GameScene extends Phaser.Scene {
   }
 
   update(_time: number, delta: number): void {
-    if (!this.started) {
+    if (this.gameState === 'ready') {
       if (this.isMovementPressed() || this.spaceKey.isDown) this.startGame();
       else return;
     }
 
-    if (this.gameOver) {
+    if (this.gameState === 'gameOver') {
       if (Phaser.Input.Keyboard.JustDown(this.restartKey) || Phaser.Input.Keyboard.JustDown(this.spaceKey)) {
         this.scene.restart();
       }
+      return;
+    }
+
+    if (this.gameState === 'paused') {
+      if (this.isPausePressed()) this.resumeGame();
+      return;
+    }
+
+    if (this.isPausePressed()) {
+      this.pauseGame();
       return;
     }
 
@@ -122,6 +162,8 @@ export class GameScene extends Phaser.Scene {
     this.elapsedMs += delta;
     this.score = Math.floor(this.elapsedMs / 1000);
     this.scoreText.setText(`Счёт: ${this.score} сек.`);
+    this.updatePhase();
+    this.updatePhaseBanner(delta);
 
     this.movePlayer(seconds);
     this.keepPlayerOnScreen();
@@ -129,10 +171,40 @@ export class GameScene extends Phaser.Scene {
   }
 
   private startGame(): void {
-    if (this.started) return;
-    this.started = true;
+    if (this.gameState !== 'ready') return;
+    this.gameState = 'playing';
     this.startText.destroy();
     track('game_start', { run_id: this.runId });
+  }
+
+  private pauseGame(): void {
+    this.gameState = 'paused';
+    this.pauseOverlay.setVisible(true);
+  }
+
+  private resumeGame(): void {
+    this.gameState = 'playing';
+    this.pauseOverlay.setVisible(false);
+  }
+
+  private isPausePressed(): boolean {
+    const pausePressed = Phaser.Input.Keyboard.JustDown(this.pauseKey);
+    const escapePressed = Phaser.Input.Keyboard.JustDown(this.escapeKey);
+    return pausePressed || escapePressed;
+  }
+
+  private updatePhase(): void {
+    if (this.phase === 2 || this.score < GAME_SETTINGS.phaseTwoScore) return;
+    this.phase = 2;
+    this.phaseText.setText('ФАЗА 2').setColor('#facc15');
+    this.phaseBannerRemainingMs = GAME_SETTINGS.phaseBannerDurationMs;
+    this.phaseBanner.setVisible(true);
+  }
+
+  private updatePhaseBanner(delta: number): void {
+    if (this.phaseBannerRemainingMs <= 0) return;
+    this.phaseBannerRemainingMs = Math.max(0, this.phaseBannerRemainingMs - delta);
+    if (this.phaseBannerRemainingMs === 0) this.phaseBanner.setVisible(false);
   }
 
   private isMovementPressed(): boolean {
@@ -160,8 +232,8 @@ export class GameScene extends Phaser.Scene {
     if (dx === 0 && dy === 0) return;
 
     const length = Math.hypot(dx, dy);
-    this.player.x += (dx / length) * PLAYER_SPEED * seconds;
-    this.player.y += (dy / length) * PLAYER_SPEED * seconds;
+    this.player.x += (dx / length) * GAME_SETTINGS.playerSpeed * seconds;
+    this.player.y += (dy / length) * GAME_SETTINGS.playerSpeed * seconds;
   }
 
   private keepPlayerOnScreen(): void {
@@ -172,17 +244,22 @@ export class GameScene extends Phaser.Scene {
 
   private updateObstacles(seconds: number, delta: number): void {
     this.spawnTimerMs += delta;
-    const spawnDelay = Math.max(
-      MIN_SPAWN_DELAY_MS,
-      FIRST_SPAWN_DELAY_MS - this.score * SPAWN_ACCELERATION_MS,
+    const baseSpawnDelay = Math.max(
+      GAME_SETTINGS.minSpawnDelayMs,
+      GAME_SETTINGS.firstSpawnDelayMs - this.score * GAME_SETTINGS.spawnAccelerationMs,
     );
+    const spawnDelay = baseSpawnDelay * (this.phase === 2 ? GAME_SETTINGS.phaseTwoSpawnMultiplier : 1);
 
     if (this.spawnTimerMs >= spawnDelay) {
       this.spawnTimerMs = 0;
       this.spawnObstacle();
     }
 
-    const obstacleSpeed = Math.min(MAX_OBSTACLE_SPEED, FIRST_OBSTACLE_SPEED + this.score * 5);
+    const baseObstacleSpeed = Math.min(
+      GAME_SETTINGS.maxObstacleSpeed,
+      GAME_SETTINGS.firstObstacleSpeed + this.score * GAME_SETTINGS.obstacleSpeedPerPoint,
+    );
+    const obstacleSpeed = baseObstacleSpeed * (this.phase === 2 ? GAME_SETTINGS.phaseTwoSpeedMultiplier : 1);
     for (let index = this.obstacles.length - 1; index >= 0; index -= 1) {
       const obstacle = this.obstacles[index];
       obstacle.y += obstacleSpeed * seconds;
@@ -200,14 +277,15 @@ export class GameScene extends Phaser.Scene {
   }
 
   private spawnObstacle(): void {
-    const half = OBSTACLE_SIZE / 2;
+    const half = GAME_SETTINGS.obstacleSize / 2;
     const x = Phaser.Math.Between(half, this.scale.width - half);
-    const obstacle = this.add.rectangle(x, 126, OBSTACLE_SIZE, OBSTACLE_SIZE, 0xf97316);
+    const obstacle = this.add.rectangle(x, 126, GAME_SETTINGS.obstacleSize, GAME_SETTINGS.obstacleSize, 0xf97316);
     this.obstacles.push(obstacle);
   }
 
   private endGame(): void {
-    this.gameOver = true;
+    this.gameState = 'gameOver';
+    this.pauseOverlay.setVisible(false);
     track('game_over', { run_id: this.runId, score: this.score });
 
     const { width, height } = this.scale;

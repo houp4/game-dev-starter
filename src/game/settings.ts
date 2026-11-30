@@ -1,0 +1,15 @@
+export const GAME_SETTINGS = {
+  playerSpeed: 300,
+  playerSize: 42,
+  obstacleSize: 38,
+  firstSpawnDelayMs: 1000,
+  minSpawnDelayMs: 600,
+  spawnAccelerationMs: 4,
+  firstObstacleSpeed: 160,
+  obstacleSpeedPerPoint: 3,
+  maxObstacleSpeed: 320,
+  phaseTwoScore: 10,
+  phaseTwoSpeedMultiplier: 1.15,
+  phaseTwoSpawnMultiplier: 0.85,
+  phaseBannerDurationMs: 2500,
+} as const;
