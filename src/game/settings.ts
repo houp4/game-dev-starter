@@ -11,5 +11,5 @@ export const GAME_SETTINGS = {
   phaseTwoScore: 10,
   phaseTwoSpeedMultiplier: 1.15,
   phaseTwoSpawnMultiplier: 0.85,
-  phaseBannerDurationMs: 2500,
+  phaseBannerDurationMs: 1500,
 } as const;

@@ -18,8 +18,9 @@ export class GameScene extends Phaser.Scene {
   private scoreText!: Phaser.GameObjects.Text;
   private startText!: Phaser.GameObjects.Text;
   private phaseText!: Phaser.GameObjects.Text;
-  private phaseBanner!: Phaser.GameObjects.Text;
+  private phaseBanner!: Phaser.GameObjects.Container;
   private pauseOverlay!: Phaser.GameObjects.Container;
+  private audioContext: AudioContext | null = null;
   private elapsedMs = 0;
   private spawnTimerMs = 0;
   private score = 0;
@@ -65,8 +66,11 @@ export class GameScene extends Phaser.Scene {
     this.add
       .text(width / 2, compact ? 106 : 88, 'Стрелки или WASD — движение · P / Esc — пауза', {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: compact ? '13px' : '15px',
-        color: '#94a3b8',
+        fontSize: compact ? '14px' : '16px',
+        color: '#ffffff',
+        fontStyle: 'bold',
+        backgroundColor: '#1e3a5f',
+        padding: { x: 10, y: 6 },
       })
       .setOrigin(0.5, 0);
 
@@ -84,14 +88,25 @@ export class GameScene extends Phaser.Scene {
       color: '#7dd3fc',
       fontStyle: 'bold',
     }).setOrigin(1, 0);
-    this.phaseBanner = this.add.text(width / 2, height / 2 - 112, 'ФАЗА 2', {
+    const phaseBannerY = Math.max(180, height / 2 - 80);
+    const phaseBannerBackground = this.add
+      .rectangle(width / 2, phaseBannerY, Math.min(width - 48, 620), compact ? 84 : 96, 0x0f172a, 0.96)
+      .setStrokeStyle(2, 0xfacc15);
+    const phaseBannerTitle = this.add.text(width / 2, phaseBannerY - 14, 'ФАЗА 2', {
       fontFamily: 'system-ui, sans-serif',
-      fontSize: compact ? '28px' : '38px',
+      fontSize: compact ? '22px' : '30px',
       color: '#facc15',
       fontStyle: 'bold',
-      backgroundColor: '#0f172a',
-      padding: { x: 20, y: 12 },
-    }).setOrigin(0.5).setVisible(false);
+    }).setOrigin(0.5);
+    const phaseBannerSubtitle = this.add.text(width / 2, phaseBannerY + 22, 'СЛОЖНОСТЬ ПОВЫШЕНА', {
+      fontFamily: 'system-ui, sans-serif',
+      fontSize: compact ? '14px' : '18px',
+      color: '#fef3c7',
+      fontStyle: 'bold',
+    }).setOrigin(0.5);
+    this.phaseBanner = this.add
+      .container(0, 0, [phaseBannerBackground, phaseBannerTitle, phaseBannerSubtitle])
+      .setVisible(false);
 
     const pauseShade = this.add.rectangle(width / 2, height / 2, width, height, 0x020617, 0.78);
     const pauseLabel = this.add.text(width / 2, height / 2, 'ПАУЗА\nНажми P или Esc, чтобы продолжить', {
@@ -120,17 +135,21 @@ export class GameScene extends Phaser.Scene {
     this.spaceKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
     this.pauseKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.P);
     this.escapeKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ESC);
+    this.input.keyboard.once('keydown', this.enablePhaseAudio, this);
 
     this.startText = this.add
-      .text(width / 2, height / 2, 'Нажми клавишу движения, чтобы начать', {
+      .text(width / 2, height / 2, 'Нажми стрелку или WASD\nили кликни, чтобы начать', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: compact ? '16px' : '21px',
         color: '#ffffff',
-        backgroundColor: '#0f172a',
+        backgroundColor: '#0369a1',
+        fontStyle: 'bold',
         padding: { x: 18, y: 14 },
         wordWrap: { width: width - 32 },
       })
-      .setOrigin(0.5);
+      .setOrigin(0.5)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerdown', () => this.startGame());
 
     this.runId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   }
@@ -174,7 +193,38 @@ export class GameScene extends Phaser.Scene {
     if (this.gameState !== 'ready') return;
     this.gameState = 'playing';
     this.startText.destroy();
+    this.enablePhaseAudio();
     track('game_start', { run_id: this.runId });
+  }
+
+  private enablePhaseAudio(): void {
+    if (typeof AudioContext === 'undefined') return;
+
+    try {
+      this.audioContext ??= new AudioContext();
+      if (this.audioContext.state === 'suspended') void this.audioContext.resume().catch(() => undefined);
+    } catch {
+      this.audioContext = null;
+    }
+  }
+
+  private playPhaseCue(): void {
+    const context = this.audioContext;
+    if (!context || context.state !== 'running') return;
+
+    const now = context.currentTime;
+    const oscillator = context.createOscillator();
+    const volume = context.createGain();
+    oscillator.type = 'sine';
+    oscillator.frequency.setValueAtTime(660, now);
+    oscillator.frequency.linearRampToValueAtTime(880, now + 0.12);
+    volume.gain.setValueAtTime(0.0001, now);
+    volume.gain.linearRampToValueAtTime(0.08, now + 0.02);
+    volume.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
+    oscillator.connect(volume);
+    volume.connect(context.destination);
+    oscillator.start(now);
+    oscillator.stop(now + 0.3);
   }
 
   private pauseGame(): void {
@@ -199,6 +249,7 @@ export class GameScene extends Phaser.Scene {
     this.phaseText.setText('ФАЗА 2').setColor('#facc15');
     this.phaseBannerRemainingMs = GAME_SETTINGS.phaseBannerDurationMs;
     this.phaseBanner.setVisible(true);
+    this.playPhaseCue();
   }
 
   private updatePhaseBanner(delta: number): void {
@@ -286,6 +337,7 @@ export class GameScene extends Phaser.Scene {
   private endGame(): void {
     this.gameState = 'gameOver';
     this.pauseOverlay.setVisible(false);
+    this.phaseBanner.setVisible(false);
     track('game_over', { run_id: this.runId, score: this.score });
 
     const { width, height } = this.scale;
@@ -308,16 +360,23 @@ export class GameScene extends Phaser.Scene {
       .setOrigin(0.5);
 
     this.add
-      .text(width / 2, height / 2 + 48, 'Нажми R или ПРОБЕЛ, либо кликни здесь — заново', {
+      .text(width / 2, height / 2 + 48, 'ИГРАТЬ СНОВА', {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: compact ? '15px' : '18px',
-        color: '#bae6fd',
-        backgroundColor: '#0f172a',
-        padding: { x: 16, y: 12 },
-        wordWrap: { width: width - 32 },
+        fontSize: compact ? '18px' : '22px',
+        color: '#082f49',
+        fontStyle: 'bold',
+        backgroundColor: '#38bdf8',
+        padding: { x: 24, y: 16 },
       })
       .setOrigin(0.5)
       .setInteractive({ useHandCursor: true })
       .on('pointerdown', () => this.scene.restart());
+    this.add
+      .text(width / 2, height / 2 + 108, 'или нажми R / ПРОБЕЛ', {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: compact ? '14px' : '16px',
+        color: '#bae6fd',
+      })
+      .setOrigin(0.5);
   }
 }
