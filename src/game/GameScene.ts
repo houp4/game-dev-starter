@@ -9,6 +9,9 @@ type FallingObstacle = {
   body: Phaser.GameObjects.Rectangle;
   speedMultiplier: number;
 };
+type LifePickup = {
+  body: Phaser.GameObjects.Text;
+};
 const BEST_SCORE_STORAGE_KEY = 'falling-blocks-best-score';
 
 /** Уклоняйся от падающих блоков и продержись как можно дольше. */
@@ -17,6 +20,7 @@ export class GameScene extends Phaser.Scene {
   private playerGlow!: Phaser.GameObjects.Ellipse;
   private stageAccent!: Phaser.GameObjects.Rectangle;
   private obstacles: FallingObstacle[] = [];
+  private lifePickups: LifePickup[] = [];
   private cursors!: Phaser.Types.Input.Keyboard.CursorKeys;
   private wasd!: Record<'up' | 'down' | 'left' | 'right', Phaser.Input.Keyboard.Key>;
   private restartKey!: Phaser.Input.Keyboard.Key;
@@ -24,6 +28,7 @@ export class GameScene extends Phaser.Scene {
   private pauseKey!: Phaser.Input.Keyboard.Key;
   private escapeKey!: Phaser.Input.Keyboard.Key;
   private scoreText!: Phaser.GameObjects.Text;
+  private livesText!: Phaser.GameObjects.Text;
   private recordText!: Phaser.GameObjects.Text;
   private goalText!: Phaser.GameObjects.Text;
   private goalProgressFill!: Phaser.GameObjects.Rectangle;
@@ -39,6 +44,9 @@ export class GameScene extends Phaser.Scene {
   private elapsedMs = 0;
   private spawnTimerMs = 0;
   private score = 0;
+  private lives: number = GAME_SETTINGS.startingLives;
+  private lifePickupSpawnTimerMs = 0;
+  private invulnerabilityRemainingMs = 0;
   private bestScore = 0;
   private goalTarget = GAME_SETTINGS.firstGoalSeconds;
   private stageThreeSpawnCount = 0;
@@ -54,9 +62,13 @@ export class GameScene extends Phaser.Scene {
 
   create(): void {
     this.obstacles = [];
+    this.lifePickups = [];
     this.elapsedMs = 0;
     this.spawnTimerMs = 0;
     this.score = 0;
+    this.lives = GAME_SETTINGS.startingLives;
+    this.lifePickupSpawnTimerMs = 0;
+    this.invulnerabilityRemainingMs = 0;
     this.gameState = 'ready';
     this.phase = 1;
     this.phaseBannerRemainingMs = 0;
@@ -124,6 +136,12 @@ export class GameScene extends Phaser.Scene {
       fontFamily: 'system-ui, sans-serif',
       fontSize: compact ? '18px' : '22px',
       color: '#ffffff',
+      fontStyle: 'bold',
+    });
+    this.livesText = this.add.text(24, height - 24, this.formatLives(), {
+      fontFamily: 'system-ui, sans-serif',
+      fontSize: compact ? '14px' : '16px',
+      color: '#fda4af',
       fontStyle: 'bold',
     });
     this.recordText = this.add.text(24, height - 72, `Рекорд: ${this.bestScore} сек.`, {
@@ -310,6 +328,9 @@ export class GameScene extends Phaser.Scene {
     this.keepPlayerOnScreen();
     this.playerGlow.setPosition(this.player.x, this.player.y);
     this.updateObstacles(seconds, delta);
+    if (this.gameState !== 'playing') return;
+    this.updateLifePickups(seconds, delta);
+    this.updateHitFeedback(delta);
   }
 
   private startGame(): void {
@@ -511,23 +532,26 @@ export class GameScene extends Phaser.Scene {
       this.spawnObstaclePattern();
     }
 
-    const baseObstacleSpeed = Math.min(
-      GAME_SETTINGS.maxObstacleSpeed,
-      GAME_SETTINGS.firstObstacleSpeed + this.score * GAME_SETTINGS.obstacleSpeedPerPoint,
-    );
-    const speedMultiplier = this.phase === 3
-      ? GAME_SETTINGS.phaseThreeSpeedMultiplier
-      : this.phase === 2
-        ? GAME_SETTINGS.phaseTwoSpeedMultiplier
-        : 1;
-    const obstacleSpeed = baseObstacleSpeed * speedMultiplier;
+    const obstacleSpeed = this.obstacleFallSpeed();
     for (let index = this.obstacles.length - 1; index >= 0; index -= 1) {
       const obstacle = this.obstacles[index];
       obstacle.body.y += obstacleSpeed * obstacle.speedMultiplier * seconds;
 
-      if (Phaser.Geom.Intersects.RectangleToRectangle(this.player.getBounds(), obstacle.body.getBounds())) {
-        this.endGame();
-        return;
+      if (
+        this.invulnerabilityRemainingMs <= 0 &&
+        Phaser.Geom.Intersects.RectangleToRectangle(this.player.getBounds(), obstacle.body.getBounds())
+      ) {
+        this.lives -= 1;
+        this.livesText.setText(this.formatLives());
+        this.invulnerabilityRemainingMs = GAME_SETTINGS.hitInvulnerabilityMs;
+        obstacle.body.destroy();
+        this.obstacles.splice(index, 1);
+        this.cameras.main.shake(100, 0.006);
+        if (this.lives <= 0) {
+          this.endGame();
+          return;
+        }
+        continue;
       }
 
       if (obstacle.body.getBounds().top > this.scale.height) {
@@ -535,6 +559,78 @@ export class GameScene extends Phaser.Scene {
         this.obstacles.splice(index, 1);
       }
     }
+  }
+
+  private updateLifePickups(seconds: number, delta: number): void {
+    this.lifePickupSpawnTimerMs += delta;
+    if (this.lifePickupSpawnTimerMs >= GAME_SETTINGS.lifePickupSpawnIntervalMs) {
+      this.lifePickupSpawnTimerMs -= GAME_SETTINGS.lifePickupSpawnIntervalMs;
+      if (this.lives < GAME_SETTINGS.maxLives) this.spawnLifePickup();
+    }
+
+    for (let index = this.lifePickups.length - 1; index >= 0; index -= 1) {
+      const pickup = this.lifePickups[index];
+      pickup.body.y += this.obstacleFallSpeed() * GAME_SETTINGS.lifePickupSpeedMultiplier * seconds;
+
+      if (Phaser.Geom.Intersects.RectangleToRectangle(this.player.getBounds(), pickup.body.getBounds())) {
+        this.lives = Math.min(GAME_SETTINGS.maxLives, this.lives + 1);
+        this.livesText.setText(this.formatLives());
+        this.tweens.killTweensOf(pickup.body);
+        pickup.body.destroy();
+        this.lifePickups.splice(index, 1);
+        continue;
+      }
+
+      if (pickup.body.getBounds().top > this.scale.height) {
+        this.tweens.killTweensOf(pickup.body);
+        pickup.body.destroy();
+        this.lifePickups.splice(index, 1);
+      }
+    }
+  }
+
+  private spawnLifePickup(): void {
+    const body = this.add
+      .text(
+        Phaser.Math.Between(24, this.scale.width - 24),
+        126,
+        '♥',
+        {
+          fontFamily: 'Segoe UI Symbol, system-ui, sans-serif',
+          fontSize: '32px',
+          color: '#fb7185',
+          stroke: '#fff1f2',
+          strokeThickness: 2,
+          shadow: { color: '#fb7185', blur: 12, fill: true },
+        },
+      )
+      .setOrigin(0.5);
+    this.tweens.add({ targets: body, scale: 1.12, duration: 420, yoyo: true, repeat: -1 });
+    this.lifePickups.push({ body });
+  }
+
+  private obstacleFallSpeed(): number {
+    const baseSpeed = Math.min(
+      GAME_SETTINGS.maxObstacleSpeed,
+      GAME_SETTINGS.firstObstacleSpeed + this.score * GAME_SETTINGS.obstacleSpeedPerPoint,
+    );
+    const phaseMultiplier = this.phase === 3
+      ? GAME_SETTINGS.phaseThreeSpeedMultiplier
+      : this.phase === 2
+        ? GAME_SETTINGS.phaseTwoSpeedMultiplier
+        : 1;
+    return baseSpeed * phaseMultiplier;
+  }
+
+  private formatLives(): string {
+    return `Жизни: ${'♥'.repeat(this.lives)}${'♡'.repeat(GAME_SETTINGS.maxLives - this.lives)}`;
+  }
+
+  private updateHitFeedback(delta: number): void {
+    if (this.invulnerabilityRemainingMs <= 0) return;
+    this.invulnerabilityRemainingMs = Math.max(0, this.invulnerabilityRemainingMs - delta);
+    this.player.setAlpha(Math.floor(this.invulnerabilityRemainingMs / 100) % 2 === 0 ? 0.35 : 1);
+    if (this.invulnerabilityRemainingMs === 0) this.player.setAlpha(1);
   }
 
   private spawnObstaclePattern(): void {
